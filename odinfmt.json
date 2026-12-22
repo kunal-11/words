@@ -1,0 +1,8 @@
+{
+	"tabs": true,
+	"tabs_width": 4,
+	"character_width": 99,
+	"align_constant_definitions": true,
+	"align_comments": true,
+	"preserve_struct_blank_lines": true
+}
