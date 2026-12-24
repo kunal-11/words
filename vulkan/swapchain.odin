@@ -1,7 +1,6 @@
 package vk
 
 import "core:log"
-import "core:math"
 import vk "vendor:vulkan"
 
 MAX_SWAPCHAIN_IMAGES :: 8
@@ -14,55 +13,22 @@ Swapchain :: struct {
 	image_views:     [MAX_SWAPCHAIN_IMAGES]vk.ImageView,
 	render_finished: [MAX_SWAPCHAIN_IMAGES]vk.Semaphore,
 	image_count:     u32,
-
-	current_image: Maybe(u32),
-	is_suboptimal: bool,
 }
 
 swapchain_init :: proc(
 	ctx: ^Context,
 	swapchain: ^Swapchain,
-	window_extent: vk.Extent2D,
+	extent: vk.Extent2D,
 	image_count: u32,
+	transform: vk.SurfaceTransformFlagsKHR,
 ) -> bool {
-	capabilities: vk.SurfaceCapabilitiesKHR
-	if vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(ctx.pdev, ctx.surface, &capabilities) !=
-	   .SUCCESS {
-		log.error("vulkan: swapchain get surface capabilities failed")
-		return false
-	}
-
-	extent := capabilities.currentExtent
-	if (extent.width == max(u32)) {
-		extent = window_extent
-		extent.width = math.clamp(
-			extent.width,
-			capabilities.minImageExtent.width,
-			capabilities.maxImageExtent.width,
-		)
-		extent.height = math.clamp(
-			extent.height,
-			capabilities.minImageExtent.height,
-			capabilities.maxImageExtent.height,
-		)
-	}
-	if extent.width == 0 || extent.height == 0 {
-		log.error("vulkan: swapchain extent 0")
-		return false
-	}
-
-	min_image_count := max(capabilities.minImageCount, image_count)
-	if capabilities.maxImageCount > 0 {
-		min_image_count = min(min_image_count, capabilities.maxImageCount)
-	}
-
 	queue_family := [?]u32{ctx.graphics_q.family, ctx.present_q.family}
 	queue_count: u32 = queue_family[0] == queue_family[1] ? 1 : 2
 
 	swapchain_info := vk.SwapchainCreateInfoKHR {
 		sType                 = .SWAPCHAIN_CREATE_INFO_KHR,
 		surface               = ctx.surface,
-		minImageCount         = min_image_count,
+		minImageCount         = image_count,
 		imageFormat           = ctx.surface_format.format,
 		imageColorSpace       = ctx.surface_format.colorSpace,
 		imageExtent           = extent,
@@ -71,7 +37,7 @@ swapchain_init :: proc(
 		imageSharingMode      = queue_count == 1 ? .EXCLUSIVE : .CONCURRENT,
 		queueFamilyIndexCount = queue_count,
 		pQueueFamilyIndices   = raw_data(&queue_family),
-		preTransform          = capabilities.currentTransform,
+		preTransform          = transform,
 		compositeAlpha        = {.OPAQUE},
 		presentMode           = .FIFO,
 		clipped               = true,
@@ -86,7 +52,6 @@ swapchain_init :: proc(
 	swapchain_deinit(ctx, swapchain)
 	swapchain.handle = new_handle
 	swapchain.extent = extent
-	swapchain.is_suboptimal = false
 
 	if vk.GetSwapchainImagesKHR(ctx.device, swapchain.handle, &swapchain.image_count, nil) !=
 	   .SUCCESS {

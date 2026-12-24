@@ -17,6 +17,8 @@ Context :: struct {
 
 	graphics_q: Queue,
 	present_q:  Queue,
+
+	memory_props: vk.PhysicalDeviceMemoryProperties,
 }
 
 Queue :: struct {
@@ -83,7 +85,7 @@ context_init :: proc(ctx: ^Context, window: Window) -> bool {
 	ctx.surface_format = pick_surface_format(ctx) or_return
 	ctx.graphics_q.family = device_candidate.graphics_q
 	ctx.present_q.family = device_candidate.present_q
-
+	vk.GetPhysicalDeviceMemoryProperties(ctx.pdev, &ctx.memory_props)
 
 	priority := [?]f32{1}
 	queue_info := [?]vk.DeviceQueueCreateInfo {
@@ -123,6 +125,7 @@ context_init :: proc(ctx: ^Context, window: Window) -> bool {
 
 	vk.GetDeviceQueue(ctx.device, ctx.graphics_q.family, 0, &ctx.graphics_q.handle)
 	vk.GetDeviceQueue(ctx.device, ctx.present_q.family, 0, &ctx.present_q.handle)
+
 
 	return true
 }

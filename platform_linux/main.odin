@@ -6,6 +6,7 @@ import "core:time"
 import "xcb"
 
 import renderer "../vulkan"
+import app "../words"
 
 TITLE  :: "Words"
 HEIGHT :: 720
@@ -18,13 +19,17 @@ State :: struct {
 	wm_protocols:     xcb.Atom,
 	wm_delete_window: xcb.Atom,
 
-	running: bool,
-
-	height:  u16,
-	width:   u16,
-	resized: bool,
-
 	render_state: renderer.State,
+	height:       u16,
+	width:        u16,
+	resized:      bool,
+
+	running: bool,
+}
+
+App :: struct {
+	frame:  app.Frame,
+	memory: app.Memory,
 }
 
 init_window :: proc(state: ^State) -> bool {
@@ -125,19 +130,24 @@ poll_events :: proc(state: ^State) {
 		switch xcb.event_type(ev) {
 		case xcb.ERROR_RESPONSE:
 			err := (^xcb.Generic_Error)(ev)
-			log.info("X error %d (request %d.%d)", err.error_code, err.major_code, err.minor_code)
+			log.infof(
+				"X error %d (request %d.%d)",
+				err.error_code,
+				err.major_code,
+				err.minor_code,
+			)
 
 		case xcb.KEY_PRESS:
 			key := (^xcb.Key_Press_Event)(ev)
-			log.info("key down: keycode %d", key.detail)
+			log.infof("key down: keycode %d", key.detail)
 
 		case xcb.KEY_RELEASE:
 			key := (^xcb.Key_Release_Event)(ev)
-			log.info("key up:   keycode %d", key.detail)
+			log.infof("key up:   keycode %d", key.detail)
 
 		case xcb.BUTTON_PRESS:
 			btn := (^xcb.Button_Press_Event)(ev)
-			log.info("mouse button %d at (%d, %d)", btn.detail, btn.event_x, btn.event_y)
+			log.infof("mouse button %d at (%d, %d)", btn.detail, btn.event_x, btn.event_y)
 
 		case xcb.MOTION_NOTIFY:
 		// Very frequent; uncomment to see it.
@@ -198,41 +208,50 @@ main :: proc() {
 	}
 	defer renderer.deinit(&state.render_state)
 
-	TARGET_FPS        :: 60
-	FRAME_EPSILON     :: 1 * time.Millisecond
-	TARGET_FRAME_TIME :: (time.Second / TARGET_FPS - FRAME_EPSILON)
+	TARGET_FPS :: 60
+	FRAME_TIME :: time.Second / TARGET_FPS
+
+	FRAME_EPSILON :: 1 * time.Millisecond
 	last_frame_time := time.tick_now()
+
+	app_state := App {
+		frame  = {},
+		memory = {},
+	}
 
 	state.running = true
 	for state.running {
-		poll_events(&state)
+		if !renderer.begin_frame(&state.render_state, &app_state.frame) {
+			return
+		}
 
+		poll_events(&state)
 		if state.resized {
-			if !renderer.resize(&state.render_state, u32(state.width), u32(state.height)) {
+			extent, ok := renderer.resize(
+				&state.render_state,
+				{width = u32(state.width), height = u32(state.height)},
+			)
+			if !ok {
 				return
 			}
+			state.width = u16(extent.width)
+			state.height = u16(extent.height)
 			state.resized = false
+
+			app_state.frame.screen_dims = {extent.width, extent.height}
 		}
 
-		switch renderer.begin_render(&state.render_state) {
+		app.update_and_render(&app_state.frame, &app_state.memory)
+
+		switch renderer.end_frame(&state.render_state, &app_state.frame) {
 		case .Success:
 		case .Resize_Required:
 			state.resized = true
-			continue
 		case .Error:
 			return
 		}
 
-		switch renderer.end_render(&state.render_state) {
-		case .Success:
-		case .Resize_Required:
-			state.resized = true
-			continue
-		case .Error:
-			return
-		}
-
-		sleep_ns := TARGET_FRAME_TIME - time.tick_since(last_frame_time)
+		sleep_ns := FRAME_TIME - FRAME_EPSILON - time.tick_since(last_frame_time)
 		if sleep_ns > 0 do time.sleep(sleep_ns)
 		last_frame_time = time.tick_now()
 	}
