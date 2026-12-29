@@ -1,6 +1,6 @@
 package vk
 
-import api "../words"
+import api "../api"
 import "core:log"
 import vk "vendor:vulkan"
 
@@ -13,8 +13,8 @@ Ui_Constants :: struct {
 	ndc_scale: [2]f32,
 }
 
-VERTEX_SHADER   :: #load("../shaders/out/vert_ui.spv", []u32)
-FRAGMENT_SHADER :: #load("../shaders/out/frag_ui.spv", []u32)
+VERTEX_SHADER   :: #load("../../out/vert_ui.spv", []u32)
+FRAGMENT_SHADER :: #load("../../out/frag_ui.spv", []u32)
 
 ui_pipeline_init :: proc(ctx: ^Context, pipeline: ^Ui_Pipeline) -> bool {
 	constants := vk.PushConstantRange {
@@ -91,6 +91,24 @@ ui_pipeline_init :: proc(ctx: ^Context, pipeline: ^Ui_Pipeline) -> bool {
 			binding = 0,
 			format = .R8G8B8A8_UNORM,
 			offset = u32(offset_of(api.Instance_2D, tint)),
+		},
+		{
+			location = 3,
+			binding = 0,
+			format = .R32G32B32A32_SFLOAT,
+			offset = u32(offset_of(api.Instance_2D, radius)),
+		},
+		{
+			location = 4,
+			binding = 0,
+			format = .R32_SFLOAT,
+			offset = u32(offset_of(api.Instance_2D, border_width)),
+		},
+		{
+			location = 5,
+			binding = 0,
+			format = .R8G8B8A8_UNORM,
+			offset = u32(offset_of(api.Instance_2D, border_color)),
 		},
 	}
 	vertex_input := vk.PipelineVertexInputStateCreateInfo {
@@ -201,7 +219,7 @@ ui_pipeline_render :: proc(
 			resolveImageLayout = .COLOR_ATTACHMENT_OPTIMAL,
 			loadOp = .CLEAR,
 			storeOp = .STORE,
-			clearValue = {color = {float32 = {0.5, 0.5, 0.5, 1}}},
+			clearValue = {color = {float32 = {0.8, 0.8, 0.8, 1}}},
 		},
 	}
 	rendering_info := vk.RenderingInfo {
@@ -240,5 +258,6 @@ ui_pipeline_render :: proc(
 	}
 	vk.CmdSetScissor(cmd, 0, 1, &scissor)
 
+	assert(frame.instance_count < u32(len(frame.instance_buf)))
 	vk.CmdDraw(cmd, 4, frame.instance_count, 0, 0)
 }

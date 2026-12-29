@@ -1,6 +1,6 @@
 package vk
 
-import api "../words"
+import api "../api"
 import "core:log"
 import "core:math"
 import vk "vendor:vulkan"
@@ -175,6 +175,8 @@ Render_Result :: enum {
 
 end_frame :: proc(state: ^State, frame: ^api.Frame) -> Render_Result {
 	assert(state.swapchain.handle != 0, "vulkan: render on null swapchain")
+	assert(frame.screen_dims[0] == state.swapchain.extent.width, "vulkan: frame width invalid")
+	assert(frame.screen_dims[1] == state.swapchain.extent.height, "vulkan: frame height invalid")
 
 	is_suboptimal := false
 	image_index: u32
@@ -218,7 +220,7 @@ end_frame :: proc(state: ^State, frame: ^api.Frame) -> Render_Result {
 			{
 				sType = .IMAGE_MEMORY_BARRIER,
 				srcAccessMask = {},
-				dstAccessMask = {.COLOR_ATTACHMENT_WRITE},
+				dstAccessMask = {.COLOR_ATTACHMENT_WRITE, .COLOR_ATTACHMENT_READ},
 				oldLayout = .UNDEFINED,
 				newLayout = .COLOR_ATTACHMENT_OPTIMAL,
 				srcQueueFamilyIndex = max(u32),
@@ -336,14 +338,4 @@ end_frame :: proc(state: ^State, frame: ^api.Frame) -> Render_Result {
 		return .Resize_Required
 	}
 	return .Success
-}
-
-prepare_commands :: proc(
-	cmd: vk.CommandBuffer,
-	image: vk.Image,
-	view: vk.ImageView,
-	extent: vk.Extent2D,
-) {
-	// TODO: set viewport and scissor
-
 }

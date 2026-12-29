@@ -1,16 +1,28 @@
 package platform_linux
 
+import "base:runtime"
+import "core:dynlib"
 import "core:log"
 import "core:mem"
+import "core:os"
+import "core:sys/linux"
+import "core:sys/linux/uring"
 import "core:time"
 import "xcb"
 
+import api "../api"
+import std "../std"
 import renderer "../vulkan"
-import app "../words"
 
 TITLE  :: "Words"
 HEIGHT :: 720
 WIDTH  :: 1280
+
+LIB_PATH   :: "out/words.so"
+ASSET_PATH :: ".assets/pack.pnx"
+
+PERMANENT_MEM_SIZE :: 64 * std.MB
+TRANSIENT_MEM_SIZE :: 256 * std.MB
 
 State :: struct {
 	conn:   ^xcb.Connection,
@@ -25,11 +37,47 @@ State :: struct {
 	resized:      bool,
 
 	running: bool,
+
+	lib:               dynlib.Library,
+	update_and_render: api.Update_And_Render,
+	last_load_time:    time.Time,
+
+	ring: uring.Ring,
 }
 
-App :: struct {
-	frame:  app.Frame,
-	memory: app.Memory,
+load_lib :: proc(state: ^State) -> bool {
+	mtime, err := os.modification_time_by_path(LIB_PATH)
+	if err != nil {
+		log.error("x11: error reading game lib time")
+		return false
+	}
+
+	if state.last_load_time._nsec >= mtime._nsec {
+		return true
+	}
+
+
+	if state.lib != nil {
+		dynlib.unload_library(state.lib)
+	}
+
+	lib, ok_lib := dynlib.load_library(LIB_PATH)
+	if !ok_lib {
+		log.error("x11: error reading game lib")
+		return false
+	}
+	state.lib = lib
+
+	symbol, ok_sym := dynlib.symbol_address(lib, "update_and_render")
+	if !ok_sym {
+		log.error("x11: lib update_and_render symbol not found")
+		return false
+	}
+
+	state.update_and_render = cast(api.Update_And_Render)symbol
+	state.last_load_time = mtime
+	log.info("x11: game reloaded")
+	return true
 }
 
 init_window :: proc(state: ^State) -> bool {
@@ -185,6 +233,50 @@ poll_events :: proc(state: ^State) {
 }
 
 
+App :: struct {
+	frame:  api.Frame,
+	memory: api.Memory,
+	ops:    api.Ops,
+}
+
+state := State{}
+
+File :: struct {
+	fd: linux.Fd,
+}
+
+push_task :: proc "c" (req: api.Task_Request) {
+	context = runtime.default_context()
+
+	switch req.type {
+	case .Read_File:
+		file := cast(^File)req.data.read_file.handle
+		buf := req.data.read_file.dest[:req.data.read_file.size]
+		_, ok := uring.read(&state.ring, u64(req.id), file.fd, buf, req.data.read_file.offset)
+		assert(ok, "uring: submit queue full")
+
+		// submit once per frame or take a list of reqs ?
+		_, submit_err := uring.submit(&state.ring)
+		assert(submit_err == .NONE, "uring: submit failed")
+	}
+}
+
+poll_task :: proc "c" (res: ^api.Task_Result) -> bool {
+	context = runtime.default_context()
+
+	cques: [1]linux.IO_Uring_CQE
+	n := uring.copy_cqes_ready(&state.ring, cques[:])
+	if n > 0 {
+		log.info("uring: task completed")
+		res^ = {
+			id   = api.Task_Id(cques[0].user_data),
+			data = i64(cques[0].res),
+		}
+		return true
+	}
+	return false
+}
+
 main :: proc() {
 	context.logger = log.create_console_logger()
 	defer log.destroy_console_logger(context.logger)
@@ -193,7 +285,15 @@ main :: proc() {
 	context.allocator = mem.panic_allocator()
 	defer context.allocator = old_allocator
 
-	state := State{}
+	// setup io uring
+	params := uring.DEFAULT_PARAMS
+	if uring.init(&state.ring, &params) != .NONE {
+		log.error("uring: init failed")
+		return
+	}
+	defer uring.destroy(&state.ring)
+
+	// setup x11 window
 	if !init_window(&state) {
 		return
 	}
@@ -208,20 +308,70 @@ main :: proc() {
 	}
 	defer renderer.deinit(&state.render_state)
 
+	app_state := App{}
+
+	// ops
+	asset_fd, file_err := linux.open(ASSET_PATH, {})
+	if file_err != nil {
+		log.error("linux: asset file open failed")
+		return
+	}
+	defer linux.close(asset_fd)
+
+	asset_file := File {
+		fd = asset_fd,
+	}
+	app_state.ops = {
+		asset_file = api.File_Handle(&asset_file),
+		push_task  = push_task,
+		poll_task  = poll_task,
+	}
+
+	// memory
+	permanent_ptr, pmem_err := linux.mmap(
+		0,
+		PERMANENT_MEM_SIZE,
+		{.READ, .WRITE},
+		{.PRIVATE, .ANONYMOUS},
+	)
+	if pmem_err != .NONE {
+		log.error("linux: perm mmap failed")
+		return
+	}
+	defer linux.munmap(permanent_ptr, PERMANENT_MEM_SIZE)
+
+	transient_ptr, tmem_err := linux.mmap(
+		0,
+		TRANSIENT_MEM_SIZE,
+		{.READ, .WRITE},
+		{.PRIVATE, .ANONYMOUS},
+	)
+	if tmem_err != .NONE {
+		log.error("linux: transient mmap failed")
+		return
+	}
+	defer linux.munmap(transient_ptr, TRANSIENT_MEM_SIZE)
+
+	app_state.memory = {
+		permanent_mem = (cast([^]u8)permanent_ptr)[:PERMANENT_MEM_SIZE],
+		transient_mem = (cast([^]u8)transient_ptr)[:TRANSIENT_MEM_SIZE],
+	}
+
+
+	// setup app
 	TARGET_FPS :: 60
 	FRAME_TIME :: time.Second / TARGET_FPS
 
 	FRAME_EPSILON :: 1 * time.Millisecond
 	last_frame_time := time.tick_now()
 
-	app_state := App {
-		frame  = {},
-		memory = {},
-	}
-
 	state.running = true
 	for state.running {
 		if !renderer.begin_frame(&state.render_state, &app_state.frame) {
+			return
+		}
+
+		if !load_lib(&state) {
 			return
 		}
 
@@ -241,7 +391,7 @@ main :: proc() {
 			app_state.frame.screen_dims = {extent.width, extent.height}
 		}
 
-		app.update_and_render(&app_state.frame, &app_state.memory)
+		state.update_and_render(&app_state.frame, &app_state.memory, &app_state.ops)
 
 		switch renderer.end_frame(&state.render_state, &app_state.frame) {
 		case .Success:
